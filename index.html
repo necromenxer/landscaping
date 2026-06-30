@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Amaan Towers — Progress Ledger</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  body { background:#1C1B19; font-family:'Inter',sans-serif; }
+  .mono { font-family:'IBM Plex Mono',monospace; }
+  .display { font-family:'Archivo Black',sans-serif; }
+  .tile, .card { background:#211F1B; border:1px solid #3A3733; }
+  .modal-bg { background:rgba(10,9,8,0.7); }
+  .field { background:#211F1B; border:1px solid #3A3733; color:#EDE8DF; }
+  .tape { background:#2A2823; border:1px solid #3A3733; overflow:hidden; position:relative; border-radius:2px; }
+  .tape-fill { height:100%; transition: width .6s ease; background-image: repeating-linear-gradient(90deg, rgba(0,0,0,.18) 0, rgba(0,0,0,.18) 1px, transparent 1px, transparent 10%); }
+  ::placeholder { color:#6E6A60; }
+</style>
+</head>
+<body class="min-h-screen">
+
+<!-- ====== SET THIS to your deployed Google Apps Script Web App URL ====== -->
+<script>
+  const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbzseqtbEbb2s9CTy5VGNgw4mNVNwFH_Wb43olIdAIquQJ7l84Jgq55Wfujzd2SqXItu-g/exec";
+</script>
+
+<div id="config-banner" class="hidden text-center text-xs mono py-2" style="background:#E25C45;color:#11100E;"></div>
+
+<div style="border-bottom:1px solid #3A3733;">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div>
+      <div class="flex items-center gap-2 mb-1">
+        <div style="width:8px;height:8px;background:#FF6B1A;"></div>
+        <span class="mono text-[11px] tracking-[0.2em]" style="color:#A29C8E;">SITE PROGRESS LEDGER</span>
+      </div>
+      <h1 class="display text-xl sm:text-2xl tracking-tight" style="color:#EDE8DF;">AMAAN TOWERS</h1>
+      <p class="text-xs mt-0.5" style="color:#8A8479;">Walkway landscaping &middot; Udhares &amp; Dhoadhi &middot; 32 towers</p>
+    </div>
+    <div class="flex items-center gap-2" id="access-controls"></div>
+  </div>
+</div>
+
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4" id="top-bars"></div>
+
+  <div class="flex flex-col sm:flex-row gap-3 mb-6" id="stat-tiles"></div>
+
+  <div class="rounded-md p-4 mb-6 card">
+    <span class="text-[11px] uppercase tracking-widest" style="color:#A29C8E;">Days completed vs remaining, by site</span>
+    <div style="height:160px;" class="mt-3"><canvas id="chart"></canvas></div>
+  </div>
+
+  <div id="udhares-grid" class="mb-6"></div>
+  <div id="dhoadhi-grid" class="mb-6"></div>
+
+  <div class="rounded-md p-4 mb-4 card">
+    <div class="flex items-center gap-2 mb-2">
+      <span class="text-[11px] uppercase tracking-widest" style="color:#A29C8E;">⚠ Programme notes</span>
+    </div>
+    <ul class="text-xs leading-relaxed space-y-1" style="color:#8A8479;">
+      <li>Three teams carry out landscaping work; one backup team handles block transport and support.</li>
+      <li>4 teams total, 5 personnel per team.</li>
+      <li>Estimated duration: Udhares ~48 days, Dhoadhi ~103 days — combined 151 team-days.</li>
+      <li>Running 3 teams in parallel, the full programme is estimated at ~50 days, subject to weather and material supply.</li>
+    </ul>
+  </div>
+
+  <div class="text-center text-[10px] mono pb-6" style="color:#5A5650;">
+    Shared with your whole team &middot; updates save instantly for everyone
+  </div>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded mono text-xs" style="background:#5FA777;color:#11100E;"></div>
+
+<script>
+let towers = [];
+let config = { pin: "" };
+let isAdmin = false;
+let chart = null;
+
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  setTimeout(() => t.classList.add("hidden"), 2500);
+}
+
+function tapeBarHTML(value, height) {
+  const color = value >= 100 ? "#5FA777" : value > 0 ? "#4A7FA6" : "#5A5650";
+  const textColor = value > 14 ? "#11100E" : "#EDE8DF";
+  return `<div class="tape w-full" style="height:${height}px;">
+    <div class="tape-fill" style="width:${Math.max(value,0)}%;background:${color};"></div>
+    <div class="absolute inset-0 flex items-center justify-end pr-1.5" style="top:0;">
+      <span class="mono text-[10px] font-semibold" style="color:${textColor};">${value}%</span>
+    </div>
+  </div>`;
+}
+
+function statTileHTML(label, value, sub) {
+  return `<div class="flex-1 rounded-md p-4 tile">
+    <div class="flex items-center justify-between mb-2">
+      <span class="text-[11px] uppercase tracking-widest" style="color:#A29C8E;">${label}</span>
+    </div>
+    <div class="mono text-2xl font-bold" style="color:#EDE8DF;">${value}</div>
+    ${sub ? `<div class="text-xs mt-1" style="color:#8A8479;">${sub}</div>` : ""}
+  </div>`;
+}
+
+function towerCardHTML(t) {
+  const code = (t.site === "Udhares" ? "UDH" : "DHO") + "-" + String(t.num).padStart(2, "0");
+  const dot = t.completion >= 100
+    ? `<span style="color:#5FA777;">●</span>`
+    : `<span style="color:#5A5650;">○</span>`;
+  return `<button onclick="openEdit('${t.id}')" class="text-left rounded-md p-3 card" style="cursor:${isAdmin ? "pointer" : "default"};">
+    <div class="flex items-center justify-between mb-2">
+      <span class="mono text-xs" style="color:#8A8479;">${code}</span>
+      ${dot}
+    </div>
+    ${tapeBarHTML(t.completion, 14)}
+    <div class="flex items-center justify-between mt-2">
+      <span class="text-[11px]" style="color:#8A8479;">${t.note || (t.completion === 0 ? "Not started" : "In progress")}</span>
+      <span class="mono text-[11px]" style="color:#6E6A60;">${t.totalDays}d</span>
+    </div>
+  </button>`;
+}
+
+function computeStats() {
+  const bySite = (s) => towers.filter((t) => t.site === s);
+  const avg = (arr) => Math.round(arr.reduce((s, t) => s + Number(t.completion), 0) / arr.length);
+  const udhares = bySite("Udhares");
+  const dhoadhi = bySite("Dhoadhi");
+  const daysDone = (arr) => Math.round(arr.reduce((s, t) => s + (Number(t.totalDays) * Number(t.completion)) / 100, 0));
+  return {
+    overall: avg(towers),
+    udharesAvg: avg(udhares),
+    dhoadhiAvg: avg(dhoadhi),
+    completedCount: towers.filter((t) => Number(t.completion) >= 100).length,
+    totalDays: towers.reduce((s, t) => s + Number(t.totalDays), 0),
+    udharesDone: daysDone(udhares),
+    udharesTotal: udhares.reduce((s, t) => s + Number(t.totalDays), 0),
+    dhoadhiDone: daysDone(dhoadhi),
+    dhoadhiTotal: dhoadhi.reduce((s, t) => s + Number(t.totalDays), 0),
+  };
+}
+
+function renderAll() {
+  const s = computeStats();
+
+  document.getElementById("top-bars").innerHTML = `
+    <div class="rounded-md p-4 tile">
+      <span class="text-[11px] uppercase tracking-widest block mb-2" style="color:#A29C8E;">Overall progress</span>
+      ${tapeBarHTML(s.overall, 20)}
+    </div>
+    <div class="rounded-md p-4 tile">
+      <span class="text-[11px] uppercase tracking-widest block mb-2" style="color:#A29C8E;">Udhares Tower (16)</span>
+      ${tapeBarHTML(s.udharesAvg, 20)}
+    </div>
+    <div class="rounded-md p-4 tile">
+      <span class="text-[11px] uppercase tracking-widest block mb-2" style="color:#A29C8E;">Dhoadhi Tower (16)</span>
+      ${tapeBarHTML(s.dhoadhiAvg, 20)}
+    </div>`;
+
+  document.getElementById("stat-tiles").innerHTML =
+    statTileHTML("Towers completed", `${s.completedCount} / 32`) +
+    statTileHTML("Programme days", s.totalDays, "~50 days w/ 3 teams running") +
+    statTileHTML("Crews deployed", "4 teams", "3 active + 1 backup/transport · 5 each");
+
+  document.getElementById("udhares-grid").innerHTML = `
+    <div class="flex items-center gap-2 mb-3">
+      <h2 class="mono text-sm font-semibold tracking-widest" style="color:#EDE8DF;">UDHARES TOWER</h2>
+      <div style="flex:1;height:1px;background:#3A3733;"></div>
+      ${isAdmin ? `<span class="text-[10px] mono" style="color:#FF6B1A;">tap a card to edit</span>` : ""}
+    </div>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      ${towers.filter((t) => t.site === "Udhares").map(towerCardHTML).join("")}
+    </div>`;
+
+  document.getElementById("dhoadhi-grid").innerHTML = `
+    <div class="flex items-center gap-2 mb-3">
+      <h2 class="mono text-sm font-semibold tracking-widest" style="color:#EDE8DF;">DHOADHI TOWER</h2>
+      <div style="flex:1;height:1px;background:#3A3733;"></div>
+      ${isAdmin ? `<span class="text-[10px] mono" style="color:#FF6B1A;">tap a card to edit</span>` : ""}
+    </div>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      ${towers.filter((t) => t.site === "Dhoadhi").map(towerCardHTML).join("")}
+    </div>`;
+
+  renderAccessControls();
+  renderChart(s);
+}
+
+function renderAccessControls() {
+  const el = document.getElementById("access-controls");
+  if (isAdmin) {
+    el.innerHTML = `
+      <button onclick="openPinChange()" class="hidden sm:flex items-center gap-1.5 px-3 py-2 rounded text-xs mono" style="border:1px solid #3A3733;color:#A29C8E;">⚿ PIN</button>
+      <button onclick="logout()" class="flex items-center gap-1.5 px-3 py-2 rounded text-xs mono font-semibold" style="background:#5FA777;color:#11100E;">🔓 Edit mode on</button>`;
+  } else {
+    el.innerHTML = `<button onclick="openLogin()" class="flex items-center gap-1.5 px-3 py-2 rounded text-xs mono" style="border:1px solid #3A3733;color:#A29C8E;">🔒 Team access</button>`;
+  }
+}
+
+function renderChart(s) {
+  const ctx = document.getElementById("chart");
+  const data = {
+    labels: ["Udhares", "Dhoadhi"],
+    datasets: [
+      { label: "Days done", data: [s.udharesDone, s.dhoadhiDone], backgroundColor: "#5FA777", stack: "a" },
+      { label: "Days remaining", data: [s.udharesTotal - s.udharesDone, s.dhoadhiTotal - s.dhoadhiDone], backgroundColor: "#3A3733", stack: "a" },
+    ],
+  };
+  if (chart) { chart.data = data; chart.update(); return; }
+  chart = new Chart(ctx, {
+    type: "bar",
+    data,
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { stacked: true, ticks: { color: "#8A8479", font: { size: 11 } }, grid: { color: "#3A3733" } },
+        y: { stacked: true, ticks: { color: "#EDE8DF", font: { size: 12 } }, grid: { display: false } },
+      },
+      plugins: { legend: { labels: { color: "#8A8479", font: { size: 11 } } } },
+    },
+  });
+}
+
+// ---- data fetch / save ----
+async function loadData() {
+  if (!SHEET_API_URL || SHEET_API_URL.indexOf("PASTE_YOUR") === 0) {
+    const banner = document.getElementById("config-banner");
+    banner.textContent = "⚠ Set SHEET_API_URL at the top of this file to your Google Apps Script Web App URL.";
+    banner.classList.remove("hidden");
+    return;
+  }
+  try {
+    const res = await fetch(SHEET_API_URL, { method: "GET" });
+    const json = await res.json();
+    towers = json.towers.map((t) => ({ ...t, completion: Number(t.completion), totalDays: Number(t.totalDays) }));
+    config = json.config;
+    renderAll();
+  } catch (err) {
+    const banner = document.getElementById("config-banner");
+    banner.textContent = "⚠ Couldn't reach the data source. Check SHEET_API_URL and that the Apps Script is deployed with access set to Anyone.";
+    banner.classList.remove("hidden");
+  }
+}
+
+async function postUpdate(payload) {
+  const res = await fetch(SHEET_API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ pin: window.__pin, ...payload }),
+  });
+  return res.json();
+}
+
+// ---- login ----
+function openLogin() {
+  document.getElementById("modal-root").innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+      <div class="w-full max-w-xs rounded-md p-5" style="background:#1C1B19;border:1px solid #3A3733;">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="mono text-sm font-bold" style="color:#EDE8DF;">TEAM ACCESS</h3>
+          <button onclick="closeModal()" style="color:#8A8479;">✕</button>
+        </div>
+        <p class="text-xs mb-3" style="color:#8A8479;">Enter the team PIN to add or edit progress.</p>
+        <input id="pin-input" type="password" inputmode="numeric" placeholder="PIN" autofocus
+          class="w-full mb-2 px-3 py-2 rounded mono text-sm tracking-widest field" />
+        <p id="login-error" class="text-xs mb-2 hidden" style="color:#E25C45;"></p>
+        <button onclick="tryLogin()" class="w-full py-2.5 rounded mono text-sm font-semibold" style="background:#FF6B1A;color:#11100E;">Unlock</button>
+      </div>
+    </div>`;
+  document.getElementById("pin-input").addEventListener("keydown", (e) => { if (e.key === "Enter") tryLogin(); });
+}
+
+function tryLogin() {
+  const val = document.getElementById("pin-input").value;
+  if (val === String(config.pin)) {
+    isAdmin = true;
+    window.__pin = val;
+    closeModal();
+    renderAll();
+  } else {
+    const err = document.getElementById("login-error");
+    err.textContent = "Incorrect PIN";
+    err.classList.remove("hidden");
+  }
+}
+
+function logout() {
+  isAdmin = false;
+  window.__pin = null;
+  renderAll();
+}
+
+function closeModal() {
+  document.getElementById("modal-root").innerHTML = "";
+}
+
+// ---- edit tower ----
+function openEdit(id) {
+  if (!isAdmin) return;
+  const t = towers.find((x) => x.id === id);
+  document.getElementById("modal-root").innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+      <div class="w-full max-w-md rounded-md p-5" style="background:#1C1B19;border:1px solid #3A3733;">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="mono text-sm font-bold tracking-wide" style="color:#EDE8DF;">${t.site.toUpperCase()} TOWER ${String(t.num).padStart(2,"0")}</h3>
+          <button onclick="closeModal()" style="color:#8A8479;">✕</button>
+        </div>
+        <label class="block text-[11px] uppercase tracking-wider mb-1" style="color:#A29C8E;">Work completion %</label>
+        <input id="f-completion" type="number" min="0" max="100" value="${t.completion}" class="w-full mb-3 px-3 py-2 rounded mono text-sm field" />
+        <label class="block text-[11px] uppercase tracking-wider mb-1" style="color:#A29C8E;">Status note</label>
+        <input id="f-note" type="text" value="${t.note || ""}" placeholder="e.g. Curbstone, Paving started, Completed" class="w-full mb-3 px-3 py-2 rounded text-sm field" />
+        <div class="grid grid-cols-2 gap-3 mb-3">
+          <div>
+            <label class="block text-[11px] uppercase tracking-wider mb-1" style="color:#A29C8E;">Total days</label>
+            <input id="f-totaldays" type="number" min="0" value="${t.totalDays}" class="w-full px-3 py-2 rounded mono text-sm field" />
+          </div>
+          <div>
+            <label class="block text-[11px] uppercase tracking-wider mb-1" style="color:#A29C8E;">Updated by</label>
+            <input id="f-updatedby" type="text" value="${t.updatedBy || ""}" placeholder="Your name" class="w-full px-3 py-2 rounded text-sm field" />
+          </div>
+        </div>
+        <button onclick="saveEdit('${t.id}')" class="w-full flex items-center justify-center gap-2 py-2.5 rounded mono text-sm font-semibold" style="background:#FF6B1A;color:#11100E;">💾 Save update</button>
+      </div>
+    </div>`;
+}
+
+async function saveEdit(id) {
+  const payload = {
+    id,
+    completion: Math.max(0, Math.min(100, Number(document.getElementById("f-completion").value))),
+    note: document.getElementById("f-note").value,
+    totalDays: Number(document.getElementById("f-totaldays").value),
+    updatedBy: document.getElementById("f-updatedby").value,
+  };
+  closeModal();
+  const result = await postUpdate(payload);
+  if (result.ok) {
+    await loadData();
+    showToast(`Saved ${payload.id.replace("-", " Tower ")}`);
+  } else {
+    showToast(result.error || "Save failed");
+  }
+}
+
+// ---- pin change ----
+function openPinChange() {
+  document.getElementById("modal-root").innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+      <div class="w-full max-w-xs rounded-md p-5" style="background:#1C1B19;border:1px solid #3A3733;">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="mono text-sm font-bold" style="color:#EDE8DF;">CHANGE TEAM PIN</h3>
+          <button onclick="closeModal()" style="color:#8A8479;">✕</button>
+        </div>
+        <input id="new-pin" type="text" inputmode="numeric" placeholder="New PIN (min 4 digits)" class="w-full mb-3 px-3 py-2 rounded mono text-sm field" autofocus />
+        <button onclick="savePinChange()" class="w-full py-2.5 rounded mono text-sm font-semibold" style="background:#FF6B1A;color:#11100E;">Update PIN</button>
+      </div>
+    </div>`;
+}
+
+async function savePinChange() {
+  const newPin = document.getElementById("new-pin").value;
+  if (newPin.length < 4) return showToast("PIN must be at least 4 digits");
+  const result = await postUpdate({ action: "changePin", newPin });
+  closeModal();
+  if (result.ok) {
+    config.pin = newPin;
+    window.__pin = newPin;
+    showToast("Team PIN updated");
+  } else {
+    showToast(result.error || "Update failed");
+  }
+}
+
+loadData();
+</script>
+</body>
+</html>
